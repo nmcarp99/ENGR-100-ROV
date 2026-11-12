@@ -58,7 +58,7 @@ const String fname = "ROVDATA.CSV";     // SD card file name
 
 /**** Bools *******/
 bool diagnostics = false;
-bool usingServo1 = true;
+bool usingServo1 = false;
 bool usingServo2 = true;
 
 /********** Libraries*************************/
@@ -95,6 +95,7 @@ const int chipSelect = 17;                          // SD reader SPI CS pin
 const float HALF_ANALOG_RANGE = (1023 * 0.5);
 const float ANGLE_SHIFT_FACTOR = cos(PI / 4);
 const float INV_ANGLE_SHIFT_FACTOR = (1 - cos(PI / 4));
+const float CLAMPED_SUM_ANGLE_SHIFT_MULTIPLIER = 1 / cos(PI / 4);
 
 
 /************Data Structures******************/
@@ -277,20 +278,29 @@ void readControlSettings()
   const float current_shift_value_x = 2 * val_x - 1023;
   const float current_shift_value_y = 2 * val_y - 1023;
 
-  const float componentized_shift_value_A = (ANGLE_SHIFT_FACTOR*current_shift_value_y -
-      INV_ANGLE_SHIFT_FACTOR*current_shift_value_x);
-  const float componentized_shift_value_D = (ANGLE_SHIFT_FACTOR*current_shift_value_y +
-      INV_ANGLE_SHIFT_FACTOR*current_shift_value_x);
+  // const float componentized_shift_value_A = (ANGLE_SHIFT_FACTOR*current_shift_value_y -
+  //     INV_ANGLE_SHIFT_FACTOR*current_shift_value_x);
+  // const float componentized_shift_value_D = (ANGLE_SHIFT_FACTOR*current_shift_value_y +
+  //     INV_ANGLE_SHIFT_FACTOR*current_shift_value_x);
+
+  // using a clamped sum allows the ROV to go full ahead rather than only full
+  // realtive to the component factor
+  const float clamped_sum_shift_value_A = constrain(
+        CLAMPED_SUM_ANGLE_SHIFT_MULTIPLIER*current_shift_value_y - current_shift_value_x,
+        -1023, 1023);
+  const float clamped_sum_shift_value_D = constrain(
+        CLAMPED_SUM_ANGLE_SHIFT_MULTIPLIER*current_shift_value_y + current_shift_value_x,
+        -1023, 1023);
 
   const bool A_on = HALF_ANALOG_RANGE * sin(period_factor * millis())
-    - HALF_ANALOG_RANGE + abs(componentized_shift_value_A) > 0;
+    - HALF_ANALOG_RANGE + abs(clamped_sum_shift_value_A) > 0;
   const bool D_on = HALF_ANALOG_RANGE * sin(period_factor * millis())
-    - HALF_ANALOG_RANGE + abs(componentized_shift_value_D) > 0;
+    - HALF_ANALOG_RANGE + abs(clamped_sum_shift_value_D) > 0;
 
   // if the shift value is negative, the polarity reversed, and the second data
   // value should be used instead (to access the reverse motor pin)
-  const int polarity_index_shift_A = componentized_shift_value_A < 0;
-  const int polarity_index_shift_D = componentized_shift_value_D < 0;
+  const int polarity_index_shift_A = clamped_sum_shift_value_A < 0;
+  const int polarity_index_shift_D = clamped_sum_shift_value_D < 0;
 
   mData[0] = mData[1] = mData[6] = mData[7] = HIGH;
 
