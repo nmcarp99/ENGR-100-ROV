@@ -85,7 +85,16 @@ bool usingServo2 = true;
 #define DREV 9
 #define SV1READ A0
 #define SV2READ A1
+#define ORBITREAD 10
+#define JOY_X A0
+#define JOY_Y A2
 const int chipSelect = 17;                          // SD reader SPI CS pin
+
+/**** Variable Control ***********************/
+#define VARIABLE_PERIOD 1000 // number of ms per period
+const float HALF_ANALOG_RANGE = (1023 * 0.5);
+const float ANGLE_SHIFT_FACTOR = cos(PI / 4);
+const float INV_ANGLE_SHIFT_FACTOR = (1 - cos(PI / 4));
 
 
 /************Data Structures******************/
@@ -127,6 +136,7 @@ LCDIC2 lcd1( LCD_ADDR, 16, 2 );
 const File datafile;                                  // create file handle
 
 /************Global Variables******************/
+float period_factor = (2*PI)/VARIABLE_PERIOD;
 uint8_t mPins[8] = { AFOR, AREV, BFOR, BREV, CFOR, CREV, DFOR, DREV };
 bool mData[8] = {};
 uint16_t * const pdwordptr = (uint16_t)&p_data;   // byte pointer for struct
@@ -144,8 +154,9 @@ byte nodeAddress[5] = {};                  // pipe address:set from payload #
 void setup()
 {
   for( int i = 0; i < MPINCOUNT; i++ ) pinMode( mPins[i], INPUT_PULLUP );
-  pinMode( SV1READ, INPUT );
+  // pinMode( SV1READ, INPUT );
   pinMode( SV2READ, INPUT );
+  pinMode( ORBITREAD, INPUT );
   lastPrintTime = millis();                       // start log display timer
   sizeof_p_data = sizeof( struct payload_data );
   sizeof_c_data = sizeof( struct control_data );
@@ -253,6 +264,47 @@ void readControlSettings()
   {
     mData[i] = digitalRead( mPins[i] );
   }
+
+  // take in the value of the joystick and calculate the current value to respond to the controller with
+  // data pins in order : { AFOR, AREV, BFOR, BREV, CFOR, CREV, DFOR, DREV }
+  // this part of the program overwrites the values for motors A and D, both forward and reverse
+  const float raw_val_x = analogRead(JOY_X);
+  const float raw_val_y = analogRead(JOY_Y);
+
+  const float val_x = (abs(raw_val_x - HALF_ANALOG_RANGE) < 50) ? HALF_ANALOG_RANGE : raw_val_x;
+  const float val_y = (abs(raw_val_y - HALF_ANALOG_RANGE) < 50) ? HALF_ANALOG_RANGE : raw_val_y;
+
+  const float current_shift_value_x = 2 * val_x - 1023;
+  const float current_shift_value_y = 2 * val_y - 1023;
+
+  const float componentized_shift_value_A = (ANGLE_SHIFT_FACTOR*current_shift_value_y -
+      INV_ANGLE_SHIFT_FACTOR*current_shift_value_x);
+  const float componentized_shift_value_D = (ANGLE_SHIFT_FACTOR*current_shift_value_y +
+      INV_ANGLE_SHIFT_FACTOR*current_shift_value_x);
+
+  const bool A_on = HALF_ANALOG_RANGE * sin(period_factor * millis())
+    - HALF_ANALOG_RANGE + abs(componentized_shift_value_A) > 0;
+  const bool D_on = HALF_ANALOG_RANGE * sin(period_factor * millis())
+    - HALF_ANALOG_RANGE + abs(componentized_shift_value_D) > 0;
+
+  // if the shift value is negative, the polarity reversed, and the second data
+  // value should be used instead (to access the reverse motor pin)
+  const int polarity_index_shift_A = componentized_shift_value_A < 0;
+  const int polarity_index_shift_D = componentized_shift_value_D < 0;
+
+  mData[0] = mData[1] = mData[6] = mData[7] = HIGH;
+
+  if (A_on) {
+    mData[0 + polarity_index_shift_A] = LOW;
+  }
+
+  if (D_on) {
+    mData[6 + polarity_index_shift_D] = LOW;
+  }
+  
+  // turn on the motor if wave_value_x_on, direction depends on polarity_x
+  // A and D correspond to front two thrusters (forward/backward surge)
+  // whether a motor should be on has to correspond to the average of both wave values; if the average is above 0, turn it on in the correct polarity
 
   if( diagnostics )                       // print to verify if desired
   {
