@@ -58,7 +58,6 @@ const String fname = "ROVDATA.CSV";     // SD card file name
 
 /**** Bools *******/
 bool diagnostics = false;
-bool usingServo1 = false;
 bool usingServo2 = true;
 
 /********** Libraries*************************/
@@ -83,9 +82,9 @@ bool usingServo2 = true;
 #define CREV 7
 #define DFOR 8
 #define DREV 9
-#define SV1READ A0
+// #define SV1READ A0 // we're using A0 for JOY_X
 #define SV2READ A1
-#define ORBITREAD 10
+#define JOY_CALIBRATE_READ 10
 #define JOY_X A0
 #define JOY_Y A2
 const int chipSelect = 17;                          // SD reader SPI CS pin
@@ -149,6 +148,8 @@ long curPrintTime;
 bool SDPresent = false;                             // if no SD just carry-on
 int printCounter = 1;                               // print 2nd or 3rd line?
 byte nodeAddress[5] = {};                  // pipe address:set from payload #
+int joy_x_offset = 0;
+int joy_y_offset = 0;
 
 
 /***CODE************************************************/
@@ -157,7 +158,7 @@ void setup()
   for( int i = 0; i < MPINCOUNT; i++ ) pinMode( mPins[i], INPUT_PULLUP );
   // pinMode( SV1READ, INPUT );
   pinMode( SV2READ, INPUT );
-  pinMode( ORBITREAD, INPUT );
+  pinMode( JOY_CALIBRATE_READ, INPUT_PULLUP );
   lastPrintTime = millis();                       // start log display timer
   sizeof_p_data = sizeof( struct payload_data );
   sizeof_c_data = sizeof( struct control_data );
@@ -261,6 +262,18 @@ void readControlSettings()
 * a 0,1 or 2 each time through the loop.
 */ 
 {
+  // read the joystick calibration button here: if the button is pressed, we
+  // set the offset values to the difference between neutral position and
+  // current readings, making the offset logic work correctly later on in the
+  // sketch
+  const float raw_val_x = analogRead(JOY_X);
+  const float raw_val_y = analogRead(JOY_Y);
+
+  if (digitalRead(JOY_CALIBRATE_READ) == LOW) {
+    joy_x_offset = HALF_ANALOG_RANGE - raw_val_x;
+    joy_y_offset = HALF_ANALOG_RANGE - raw_val_y;
+  }
+
   for( int i = 0; i < MPINCOUNT; i++ )     // read the motor pins to mData
   {
     mData[i] = digitalRead( mPins[i] );
@@ -269,11 +282,11 @@ void readControlSettings()
   // take in the value of the joystick and calculate the current value to respond to the controller with
   // data pins in order : { AFOR, AREV, BFOR, BREV, CFOR, CREV, DFOR, DREV }
   // this part of the program overwrites the values for motors A and D, both forward and reverse
-  const float raw_val_x = analogRead(JOY_X);
-  const float raw_val_y = analogRead(JOY_Y);
+  const float calibrated_val_x = constrain( raw_val_x + joy_x_offset, 0, 1023 );
+  const float calibrated_val_y = constrain( raw_val_y + joy_y_offset, 0, 1023 );
 
-  const float val_x = (abs(raw_val_x - HALF_ANALOG_RANGE) < 50) ? HALF_ANALOG_RANGE : raw_val_x;
-  const float val_y = (abs(raw_val_y - HALF_ANALOG_RANGE) < 50) ? HALF_ANALOG_RANGE : raw_val_y;
+  const float val_x = (abs(calibrated_val_x - HALF_ANALOG_RANGE) < 50) ? HALF_ANALOG_RANGE : calibrated_val_x;
+  const float val_y = (abs(calibrated_val_y - HALF_ANALOG_RANGE) < 50) ? HALF_ANALOG_RANGE : calibrated_val_y;
 
   const float current_shift_value_x = 2 * val_x - 1023;
   const float current_shift_value_y = 2 * val_y - 1023;
@@ -323,6 +336,14 @@ void readControlSettings()
       {
         Serial.print( mData[i] );
       }
+
+    Serial.println();
+    Serial.println("Joystick Values");
+    Serial.print("Joystick X: ");
+    Serial.println( calibrated_val_x );
+    Serial.print("Joystick Y: ");
+    Serial.println( calibrated_val_y );
+
     Serial.println();
   }
   
@@ -347,11 +368,38 @@ void readControlSettings()
   }
 
   // set servos if in use.
-  if( usingServo1 ) c_data.s1angle = map( analogRead(SV1READ),0,1023,0,180 );
-  else c_data.s1angle = 90;
+  // we used to check if we used servo1 here, but we don't, so it was no longer
+  // needed. Removing this piece from the data allowed me to reassign A0 to be
+  // used for JOY_X
+  c_data.s1angle = 90;
 
-  if( usingServo2 ) c_data.s2angle = map( analogRead(SV2READ),0,1023,0,180 );
-  else c_data.s2angle = 90;
+  // Map servo2 to take in the potentiometer and map it to +/- 13 degrees
+  // because past that we lose efficiency
+  if( usingServo2 )
+  {
+    // potentiometer_value is split into five sections:
+    // heave, gap,    pitch control, gap,     heave
+    // 0-90   91-110  111-912        913-932  933-1023
+
+    const int potentiometer_value = analogRead(SV2READ);
+    const int distance_from_neutral = abs(potentiometer_value - HALF_ANALOG_RANGE);
+    if (distance_from_neutral > 400) // if it's outside the bounds of pitch control
+    {
+      // I think the angle for heave is zero, but we'll have to check in lab
+      // The extra value of 20 creates the gap
+      if (distance_from_neutral > 420) c_data.s2angle = 0;
+    } else
+    {
+      // The top and bottom 111 integer values of potentiometer_value are
+      // dedicated to heave motion and preventing servo jitter at the boundary,
+      // so map the range of values between those limits to +/- 13 degrees
+      // where the control surface has maximum efficiency
+      c_data.s2angle = map( potentiometer_value,111,912,90-13,90+13 );
+    }
+  } else
+  {
+    c_data.s2angle = 90;
+  }
   
   if( diagnostics )
   {
