@@ -85,8 +85,8 @@ bool usingServo2 = true;
 // #define SV1READ A0 // we're using A0 for JOY_X
 #define SV2READ A1
 #define JOY_CALIBRATE_READ 10
-#define JOY_X A0
-#define JOY_Y A2
+#define JOY_X A2
+#define JOY_Y A0
 const int chipSelect = 17;                          // SD reader SPI CS pin
 
 /**** Variable Control ***********************/
@@ -95,6 +95,9 @@ const float HALF_ANALOG_RANGE = (1023 * 0.5);
 const float ANGLE_SHIFT_FACTOR = cos(PI / 4);
 const float INV_ANGLE_SHIFT_FACTOR = (1 - cos(PI / 4));
 const float CLAMPED_SUM_ANGLE_SHIFT_MULTIPLIER = 1 / cos(PI / 4);
+
+/**** Double Click Functionality *************/
+const int DOUBLE_CLICK_TIMEOUT = 1000; // ms
 
 
 /************Data Structures******************/
@@ -150,6 +153,16 @@ int printCounter = 1;                               // print 2nd or 3rd line?
 byte nodeAddress[5] = {};                  // pipe address:set from payload #
 int joy_x_offset = 0;
 int joy_y_offset = 0;
+
+// state of double clicking the button:
+// 0 → no presses, is not currently pressed
+// 1 → first press, not released yet
+// 2 → has been pressed once and released
+// 3 → upon switching from 2→3, activate the double click functionality; wait
+// until button comes up to reset to 0
+size_t double_click_state = 0;
+unsigned long double_click_start_millis = 0;
+bool dive_plane_in_heave = false;
 
 
 /***CODE************************************************/
@@ -269,9 +282,25 @@ void readControlSettings()
   const float raw_val_x = analogRead(JOY_X);
   const float raw_val_y = analogRead(JOY_Y);
 
+  if (double_click_state != 3 && millis() - double_click_start_millis > DOUBLE_CLICK_TIMEOUT) double_click_state = 0;
+
   if (digitalRead(JOY_CALIBRATE_READ) == LOW) {
     joy_x_offset = HALF_ANALOG_RANGE - raw_val_x;
     joy_y_offset = HALF_ANALOG_RANGE - raw_val_y;
+
+    if (double_click_state == 0) {
+      double_click_state = 1;
+      double_click_start_millis = millis();
+    }
+
+    if (double_click_state == 2) {
+      double_click_state = 3;
+      dive_plane_in_heave = !dive_plane_in_heave;
+      printoLCD();
+    }
+  } else {
+    if (double_click_state == 1) double_click_state = 2;
+    if (double_click_state == 3) double_click_state = 0;
   }
 
   for( int i = 0; i < MPINCOUNT; i++ )     // read the motor pins to mData
@@ -373,28 +402,25 @@ void readControlSettings()
   // used for JOY_X
   c_data.s1angle = 90;
 
-  // Map servo2 to take in the potentiometer and map it to +/- 13 degrees
-  // because past that we lose efficiency
   if( usingServo2 )
   {
-    // potentiometer_value is split into five sections:
-    // heave, gap,    pitch control, gap,     heave
-    // 0-90   91-110  111-912        913-932  933-1023
-
     const int potentiometer_value = analogRead(SV2READ);
-    const int distance_from_neutral = abs(potentiometer_value - HALF_ANALOG_RANGE);
-    if (distance_from_neutral > 400) // if it's outside the bounds of pitch control
-    {
-      // I think the angle for heave is zero, but we'll have to check in lab
-      // The extra value of 20 creates the gap
-      if (distance_from_neutral > 420) c_data.s2angle = 0;
-    } else
-    {
-      // The top and bottom 111 integer values of potentiometer_value are
-      // dedicated to heave motion and preventing servo jitter at the boundary,
-      // so map the range of values between those limits to +/- 13 degrees
-      // where the control surface has maximum efficiency
-      c_data.s2angle = map( potentiometer_value,111,912,90-13,90+13 );
+
+    // weird mapping because the servo appears to only actually have a range of
+    // motion of 135 degrees even though the input goes from 0-180
+    c_data.s2angle = constrain(
+        map(
+          map(
+            potentiometer_value,0,1023,0,180
+          ),
+          0, 135, 0, 180
+        ),
+      0, 180);
+
+    // if we're in heave mode, overwrite the value to be zero so we can heave
+    // effectively
+    if (dive_plane_in_heave) {
+      c_data.s2angle = 0;
     }
   } else
   {
@@ -439,6 +465,7 @@ void printoLCD()
  */
 {
   lcd1.clear();
+  lcd1.print( dive_plane_in_heave ? "H " : "S ");
   lcd1.print( String( p_data.yaw));
   lcd1.print( " " );
   if ( windowIsFront )
@@ -566,5 +593,3 @@ void writeLineToFile()
 }
 
 /*********************************************************/
-
-
