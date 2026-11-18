@@ -90,7 +90,7 @@ bool usingServo2 = true;
 const int chipSelect = 17;                          // SD reader SPI CS pin
 
 /**** Variable Control ***********************/
-#define VARIABLE_PERIOD 1000 // number of ms per period
+#define VARIABLE_PERIOD 500 // number of ms per period
 const float HALF_ANALOG_RANGE = (1023 * 0.5);
 const float ANGLE_SHIFT_FACTOR = cos(PI / 4);
 const float INV_ANGLE_SHIFT_FACTOR = (1 - cos(PI / 4));
@@ -408,14 +408,11 @@ void readControlSettings()
 
     // weird mapping because the servo appears to only actually have a range of
     // motion of 135 degrees even though the input goes from 0-180
-    c_data.s2angle = constrain(
+    c_data.s2angle =
         map(
-          map(
-            potentiometer_value,0,1023,0,180
-          ),
-          0, 135, 0, 180
-        ),
-      0, 180);
+          potentiometer_value,
+          0, 1032, 62, 180
+        );
 
     // if we're in heave mode, overwrite the value to be zero so we can heave
     // effectively
